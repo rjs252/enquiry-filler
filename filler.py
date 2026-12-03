@@ -48,9 +48,34 @@ def _best_site(name, opts):
         for v, t, o in keyed:
             if test(o):
                 return v, False
-    best = max(((difflib.SequenceMatcher(None, k, o).ratio(), v) for v, t, o in keyed),
-               default=(0, None))
-    return (best[1], True) if best[0] >= 0.8 else (None, False)
+    nt = _tokens(name)
+    def score(t, o):
+        ot = _tokens(t)
+        overlap = len(nt & ot) / len(nt) if nt else 0
+        return max(difflib.SequenceMatcher(None, k, o).ratio(), overlap * 0.95)
+    best = max(((score(t, o), v) for v, t, o in keyed), default=(0, None))
+    return (best[1], True) if best[0] >= 0.75 else (None, False)
+
+
+def _strip_site(title, site):
+    """Remove the site name from the project title (ignoring punctuation/spacing differences)."""
+    if not site or not _key(site):
+        return title, False
+    pat = r"[\W_]*".join(re.escape(c) for c in _key(site))
+    m = re.search(pat, title, re.I)
+    if not m:
+        return title, False
+    out = (title[:m.start()] + " " + title[m.end():])
+    out = re.sub(r"\s+", " ", out).strip(" \t-\u2013\u2014:|,;/")
+    out = re.sub(r"^(?:at|for|on|in|to|the)\b\s*|\s*\b(?:at|for|on|in|to|the)$", "", out, flags=re.I).strip(" -\u2013\u2014:|,;/")
+    if len(_key(out)) < 3:
+        return title, False
+    return out, True
+
+
+def _tokens(s):
+    t = [re.sub(r"s$", "", w) for w in re.findall(r"[a-z0-9]+", (s or "").lower())]
+    return {w for w in t if len(w) > 2}
 
 
 def _best_contact(name, opts):
@@ -88,6 +113,12 @@ def _add_site(page, d, notes):
     for i, line in enumerate(d.get("address_lines", [])[:7], start=1):
         page.fill(f"#AddressLine{i}", line)
     page.fill("#PostCode", d.get("postcode", ""))
+    page.wait_for_timeout(500)
+    if not page.input_value("#sitename"):       # something cleared it - try once more
+        page.fill("#sitename", d.get("site_name", ""))
+        for i, line in enumerate(d.get("address_lines", [])[:7], start=1):
+            page.fill(f"#AddressLine{i}", line)
+        page.fill("#PostCode", d.get("postcode", ""))
     notes.append("Site is new - 'Add site' form filled in, please check and save it.")
 
 
@@ -139,12 +170,47 @@ def fill_enquiry(context, d):
     step("Region", lambda: page.select_option("#FKAreaLookUpID", label=d["region"]), "#FKAreaLookUpID")
 
     if d.get("title"):
-        step("Description", lambda: page.fill("#ContractDescription", d["title"]), "#ContractDescription")
+        desc, removed = _strip_site(d["title"], d.get("site_name", ""))
+        if removed:
+            notes.append("Site name removed from the description.")
+        step("Description", lambda: page.fill("#ContractDescription", desc), "#ContractDescription")
     else:
         notes.append("Project title not found on sheet - Description left blank.")
         _flag(page, "#ContractDescription")
 
-    # Site FIRST (typing must never land in another field), tender date LAST.
+    def tender():
+        d_obj = d["tender_date_obj"]
+        # Use the same pattern the page itself shows (it pre-fills today's date and time).
+        cur = page.input_value("#TenderReturnDate").strip()
+        if re.match(r"^\d{1,2}/\d{1,2}/\d{2,4}", cur):
+            want = d_obj.strftime("%d/%m/%Y") + " 17:00"
+        else:
+            want = d_obj.strftime("%Y/%m/%d") + " 17:00"
+        js = """([sel, v]) => { const e = document.querySelector(sel);
+            e.focus(); e.value = v;
+            e.dispatchEvent(new Event('input', {bubbles: true}));
+            e.dispatchEvent(new Event('change', {bubbles: true}));
+            if (window.jQuery) window.jQuery(e).trigger('change'); }"""
+        got = ""
+        for attempt in range(3):
+            if attempt == 0:
+                page.click("#TenderReturnDate")
+                page.fill("#TenderReturnDate", want)
+            else:
+                page.evaluate(js, ["#TenderReturnDate", want])
+            page.keyboard.press("Enter")           # accept it in the date picker
+            page.mouse.click(5, 300)               # click empty page to close the picker popup
+            page.wait_for_timeout(1200)
+            got = page.input_value("#TenderReturnDate").strip()
+            if got == want:
+                return
+        notes.append(f"Tender date: the page changed it to '{got}' (wanted '{want}') - please correct it.")
+        _flag(page, "#TenderReturnDate")
+    step("Tender date", tender, "#TenderReturnDate")
+    if d.get("tender_note"):
+        notes.append("Tender date: " + d["tender_note"] + f" (set to {d['tender_text']}).")
+
+    # Site (last, as on the form).
     def pick_site():
         name = d.get("site_name", "")
         if not name:
@@ -166,6 +232,8 @@ def fill_enquiry(context, d):
         if res == "ok":
             return
         if opts:                       # list loaded, site genuinely not in it
+            near = sorted(opts, key=lambda o: -difflib.SequenceMatcher(None, _key(name), _key(o[1])).ratio())[:3]
+            notes.append("Site not found on the system. Nearest entries: " + "; ".join(t for _, t in near))
             _add_site(page, d, notes)
             return
         # Not in the list up front (search-as-you-type box): open the widget and type.
@@ -198,31 +266,6 @@ def fill_enquiry(context, d):
     except Exception:
         notes.append("Site: not selected - please choose the site yourself.")
         _flag(page, "#FKSiteAddressID")
-
-    def tender():
-        want = d["tender_text"]
-        js = """([sel, v]) => { const e = document.querySelector(sel);
-            e.focus(); e.value = v;
-            e.dispatchEvent(new Event('input', {bubbles: true}));
-            e.dispatchEvent(new Event('change', {bubbles: true}));
-            if (window.jQuery) window.jQuery(e).trigger('change');
-            e.blur(); }"""
-        got = ""
-        for attempt in range(3):
-            if attempt == 0:
-                page.fill("#TenderReturnDate", want)
-                page.evaluate("() => document.activeElement && document.activeElement.blur()")
-            else:
-                page.evaluate(js, ["#TenderReturnDate", want])
-            page.wait_for_timeout(1500)          # let the page's own scripts finish
-            got = page.input_value("#TenderReturnDate")
-            if got.strip() == want:
-                return
-        notes.append(f"Tender date: the page changed it to '{got}' (wanted '{want}') - please correct it.")
-        _flag(page, "#TenderReturnDate")
-    step("Tender date", tender, "#TenderReturnDate")
-    if d.get("tender_note"):
-        notes.append("Tender date: " + d["tender_note"] + f" (set to {d['tender_text']}).")
 
     for key, label in (("title", "Project title"), ("site_name", "Site name"),
                        ("contact", "Contact"), ("email", "Email"), ("phone", "Phone")):

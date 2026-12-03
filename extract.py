@@ -172,6 +172,9 @@ def read_scope(path, today=None):
 
     data["address_lines"] = address_lines(data.get("address", ""), data.get("postcode", ""))
     data["tender_text"], data["tender_note"] = tender_text(data.get("tender_date", ""), today)
+    td = parse_date(data.get("tender_date", ""))
+    t0 = today or date.today()
+    data["tender_date_obj"] = td if (td and td >= t0) else this_friday(t0) + timedelta(days=28)
     data["framework"] = "TWUL - MCC - FA1469"
     data["customer"] = "THAMES WATER"
     data["region"] = "Thames Valley"
