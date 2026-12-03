@@ -1,5 +1,7 @@
 """Opens the New Enquiry page in Chrome and fills it in. NEVER presses Save."""
+import difflib
 import os
+import re
 import queue
 import threading
 from pathlib import Path
@@ -29,6 +31,26 @@ def _wait_option(page, select_sel, text=None, timeout=8000):
         return True
     except Exception:
         return False
+
+
+def _key(s):
+    return re.sub(r"[^A-Z0-9]+", "", (s or "").upper())
+
+
+def _best_site(name, opts):
+    """Pick the dropdown option for a site name, forgiving typos. Returns (value, was_fuzzy)."""
+    k = _key(name)
+    if not k:
+        return None, False
+    keyed = [(v, t, _key(t)) for v, t in opts]
+    for test in (lambda o: o == k, lambda o: o.startswith(k), lambda o: k in o,
+                 lambda o: len(o) > 3 and o in k):
+        for v, t, o in keyed:
+            if test(o):
+                return v, False
+    best = max(((difflib.SequenceMatcher(None, k, o).ratio(), v) for v, t, o in keyed),
+               default=(0, None))
+    return (best[1], True) if best[0] >= 0.8 else (None, False)
 
 
 def fill_enquiry(context, d):
@@ -88,22 +110,19 @@ def fill_enquiry(context, d):
         if not name:
             raise ValueError("no site name")
         _wait_option(page, "#FKSiteAddressID", timeout=6000)
-        js = """([sel, name]) => {
-            const e = document.querySelector(sel); if (!e) return 'noselect';
-            const n = s => s.toUpperCase().replace(/[^A-Z0-9]+/g, '');
-            const up = n(name);
-            const opts = [...e.options].filter(o => o.value !== '');
-            let o = opts.find(x => n(x.text) === up)
-                 || opts.find(x => n(x.text).startsWith(up))
-                 || opts.find(x => n(x.text).includes(up))
-                 || opts.find(x => n(x.text).length > 3 && up.includes(n(x.text)));
-            if (!o) return 'nooption';
-            e.value = o.value;
-            e.dispatchEvent(new Event('input', {bubbles: true}));
-            e.dispatchEvent(new Event('change', {bubbles: true}));
-            if (window.jQuery) window.jQuery(e).trigger('change');
-            return 'ok'; }"""
-        res = page.evaluate(js, ["#FKSiteAddressID", name])
+        opts = page.eval_on_selector_all(
+            "#FKSiteAddressID option", "o=>o.filter(x=>x.value!=='').map(x=>[x.value,x.text.trim()])")
+        value, fuzzy = _best_site(name, opts)
+        res = "nooption"
+        if value:
+            res = page.evaluate("""([sel, v]) => {
+                const e = document.querySelector(sel); e.value = v;
+                e.dispatchEvent(new Event('input', {bubbles: true}));
+                e.dispatchEvent(new Event('change', {bubbles: true}));
+                if (window.jQuery) window.jQuery(e).trigger('change');
+                return 'ok'; }""", ["#FKSiteAddressID", value])
+            if fuzzy:
+                notes.append("Site: closest match chosen (sheet spelling differs) - please check it.")
         if res == "ok":
             return
         # Not in the list up front (search-as-you-type box): open the widget and type.
