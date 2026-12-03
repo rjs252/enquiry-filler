@@ -108,17 +108,51 @@ def _add_site(page, d, notes):
             if(!a) return false; a.click(); return true; }""")
     if not opened:
         raise RuntimeError("no add-site link")
-    page.wait_for_selector("#sitename", state="visible", timeout=8000)
-    page.fill("#sitename", d.get("site_name", ""))
-    for i, line in enumerate(d.get("address_lines", [])[:7], start=1):
-        page.fill(f"#AddressLine{i}", line)
-    page.fill("#PostCode", d.get("postcode", ""))
-    page.wait_for_timeout(500)
-    if not page.input_value("#sitename"):       # something cleared it - try once more
-        page.fill("#sitename", d.get("site_name", ""))
+    specs = [["sitename", ["sitename", "SiteName"], "Site Name:"]]
+    specs += [[f"AddressLine{i}", [f"AddressLine{i}", f"Address Line{i}"], f"Address Line{i}:"] for i in range(1, 8)]
+    specs += [["PostCode", ["PostCode", "Postcode"], "Post Code:"]]
+    find_js = """(specs) => {
+        const res = {};
+        const inputs = [...document.querySelectorAll('input,textarea')]
+            .filter(e => e.type !== 'hidden' && e.offsetParent !== null);
+        const norm = s => s.replace(/\\s+/g, '').toLowerCase();
+        for (const [key, ids, label] of specs) {
+            let el = null;
+            for (const id of ids) {
+                el = inputs.find(i => i.id.toLowerCase() === id.toLowerCase());
+                if (el) break;
+            }
+            if (!el && label) {
+                const lab = [...document.querySelectorAll('label,td,th,span,div,b,strong,p')]
+                    .find(x => x.children.length < 2 && norm(x.textContent) === norm(label));
+                if (lab) el = inputs.find(i => lab.compareDocumentPosition(i) & Node.DOCUMENT_POSITION_FOLLOWING);
+            }
+            if (el) { el.setAttribute('data-ef', key); res[key] = true; } else res[key] = false;
+        }
+        res._ids = inputs.map(i => i.id).filter(Boolean).slice(0, 30);
+        return res; }"""
+    found = {}
+    for _ in range(8):                      # the form may slide open; look for up to ~8 seconds
+        page.wait_for_timeout(1000)
+        found = page.evaluate(find_js, specs)
+        if found.get("sitename"):
+            break
+    if not found.get("sitename"):
+        raise RuntimeError("add-site form fields not found; fields on page: " + ", ".join(found.get("_ids", [])))
+
+    def put(key, value):
+        if found.get(key) and value is not None:
+            page.fill(f'[data-ef="{key}"]', value, force=True, timeout=4000)
+
+    def fill_all():
+        put("sitename", d.get("site_name", ""))
         for i, line in enumerate(d.get("address_lines", [])[:7], start=1):
-            page.fill(f"#AddressLine{i}", line)
-        page.fill("#PostCode", d.get("postcode", ""))
+            put(f"AddressLine{i}", line)
+        put("PostCode", d.get("postcode", ""))
+    fill_all()
+    page.wait_for_timeout(500)
+    if not page.input_value('[data-ef="sitename"]'):       # something cleared it - once more
+        fill_all()
     notes.append("Site is new - 'Add site' form filled in, please check and save it.")
 
 
@@ -199,7 +233,10 @@ def fill_enquiry(context, d):
             else:
                 page.evaluate(js, ["#TenderReturnDate", want])
             page.keyboard.press("Enter")           # accept it in the date picker
-            page.mouse.click(5, 300)               # click empty page to close the picker popup
+            try:                                   # click a plain heading to close the picker popup
+                page.get_by_text("Form Completion Status").first.click(timeout=1500)
+            except Exception:
+                page.mouse.click(5, 300)
             page.wait_for_timeout(1200)
             got = page.input_value("#TenderReturnDate").strip()
             if got == want:
@@ -263,8 +300,8 @@ def fill_enquiry(context, d):
             raise RuntimeError("site not selected")
     try:
         pick_site()
-    except Exception:
-        notes.append("Site: not selected - please choose the site yourself.")
+    except Exception as e:
+        notes.append(f"Site: not selected - please choose the site yourself ({type(e).__name__}: {str(e)[:150]}).")
         _flag(page, "#FKSiteAddressID")
 
     for key, label in (("title", "Project title"), ("site_name", "Site name"),
