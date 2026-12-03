@@ -139,6 +139,13 @@ def tender_text(raw, today=None):
     return d.strftime("%d/%m/%Y") + " 17:00", ""   # as the old flow did
 
 
+def address_lines(address, postcode):
+    """Split 'Tow Path, Shepperton' into lines for Address Line 1-7 (postcode has its own box)."""
+    parts = [clean(p) for p in re.split(r"[,\n]+", address or "")]
+    pc = norm(postcode)
+    return [p for p in parts if p and norm(p) != pc][:7]
+
+
 def read_scope(path, today=None):
     with pdfplumber.open(path) as pdf:
         page = pdf.pages[0]
@@ -163,6 +170,7 @@ def read_scope(path, today=None):
     data["surname"] = parts[1].strip() if len(parts) > 1 else ""
     data["contact"] = contact
 
+    data["address_lines"] = address_lines(data.get("address", ""), data.get("postcode", ""))
     data["tender_text"], data["tender_note"] = tender_text(data.get("tender_date", ""), today)
     data["framework"] = "TWUL - MCC - FA1469"
     data["customer"] = "THAMES WATER"

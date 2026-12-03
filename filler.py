@@ -53,6 +53,44 @@ def _best_site(name, opts):
     return (best[1], True) if best[0] >= 0.8 else (None, False)
 
 
+def _best_contact(name, opts):
+    """Exact name (ignoring case/spacing), else a very close one. Returns (value, was_fuzzy)."""
+    k = _key(name)
+    if not k:
+        return None, False
+    for v, t in opts:
+        if _key(t) == k:
+            return v, False
+    best = max(((difflib.SequenceMatcher(None, k, _key(t)).ratio(), v) for v, t in opts),
+               default=(0, None))
+    return (best[1], True) if best[0] >= 0.88 else (None, False)
+
+
+def _add_site(page, d, notes):
+    """Open the site 'Add' form and fill it from the sheet. Does NOT save."""
+    opened = False
+    for sel in ("#addsitelink", "#addsiteaddresslink", "#addsiteslink"):
+        if page.locator(sel).count():
+            page.click(sel)
+            opened = True
+            break
+    if not opened:       # the 'Add' link that follows the Site dropdown in the page
+        opened = page.evaluate("""() => { const s=document.querySelector('#FKSiteAddressID');
+            if(!s) return false;
+            const all=[...document.querySelectorAll('a')];
+            const a=all.find(x => (s.compareDocumentPosition(x) & Node.DOCUMENT_POSITION_FOLLOWING)
+                  && /^\\s*\\+?\\s*add\\s*$/i.test(x.textContent));
+            if(!a) return false; a.click(); return true; }""")
+    if not opened:
+        raise RuntimeError("no add-site link")
+    page.wait_for_selector("#sitename", state="visible", timeout=8000)
+    page.fill("#sitename", d.get("site_name", ""))
+    for i, line in enumerate(d.get("address_lines", [])[:7], start=1):
+        page.fill(f"#AddressLine{i}", line)
+    page.fill("#PostCode", d.get("postcode", ""))
+    notes.append("Site is new - 'Add site' form filled in, please check and save it.")
+
+
 def fill_enquiry(context, d):
     """Fill one tab. Returns a list of notes (things the reviewer should check)."""
     notes = []
@@ -81,9 +119,11 @@ def fill_enquiry(context, d):
         _wait_option(page, "#FKCustomerContactID")
         opts = page.eval_on_selector_all(
             "#FKCustomerContactID option", "o=>o.map(x=>[x.value,x.text.trim()])")
-        match = next((v for v, t in opts if t.upper() == name.upper() and v), None)
+        match, fuzzy = _best_contact(name, [(v, t) for v, t in opts if v])
         if match:
             page.select_option("#FKCustomerContactID", value=match)
+            if fuzzy:
+                notes.append("Contact: closest match chosen (spelling differs from the sheet) - please check it.")
         else:
             page.click("#addcontactlink")
             page.wait_for_selector("#Forename", state="visible", timeout=8000)
@@ -124,6 +164,9 @@ def fill_enquiry(context, d):
             if fuzzy:
                 notes.append("Site: closest match chosen (sheet spelling differs) - please check it.")
         if res == "ok":
+            return
+        if opts:                       # list loaded, site genuinely not in it
+            _add_site(page, d, notes)
             return
         # Not in the list up front (search-as-you-type box): open the widget and type.
         page.evaluate("() => { const a=document.activeElement; if(a) a.blur(); }")
