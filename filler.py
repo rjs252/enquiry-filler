@@ -82,26 +82,63 @@ def fill_enquiry(context, d):
         notes.append("Project title not found on sheet - Description left blank.")
         _flag(page, "#ContractDescription")
 
-    step("Tender date", lambda: page.fill("#TenderReturnDate", d["tender_text"]), "#TenderReturnDate")
-    if d.get("tender_note"):
-        notes.append("Tender date: " + d["tender_note"] + f" (set to {d['tender_text']}).")
-
-    def site():
-        if not d.get("site_name"):
+    # Site FIRST (typing must never land in another field), tender date LAST.
+    def pick_site():
+        name = d.get("site_name", "")
+        if not name:
             raise ValueError("no site name")
-        page.click("#FKSiteAddressID", force=True)
-        page.wait_for_timeout(1000)
-        page.keyboard.type(d["site_name"], delay=50)
-        page.wait_for_timeout(500)
+        js = """([sel, name]) => {
+            const e = document.querySelector(sel); if (!e) return 'noselect';
+            const up = name.trim().toUpperCase();
+            const opts = [...e.options].filter(o => o.value !== '');
+            let o = opts.find(x => x.text.trim().toUpperCase() === up)
+                 || opts.find(x => x.text.trim().toUpperCase().includes(up));
+            if (!o) return 'nooption';
+            e.value = o.value;
+            e.dispatchEvent(new Event('input', {bubbles: true}));
+            e.dispatchEvent(new Event('change', {bubbles: true}));
+            if (window.jQuery) window.jQuery(e).trigger('change');
+            return 'ok'; }"""
+        res = page.evaluate(js, ["#FKSiteAddressID", name])
+        if res == "ok":
+            return
+        # Not in the list up front (search-as-you-type box): open the widget and type.
+        page.evaluate("() => { const a=document.activeElement; if(a) a.blur(); }")
+        for sel in ("#FKSiteAddressID + .select2-container", "#FKSiteAddressID ~ .select2-container",
+                    "#FKSiteAddressID + .chosen-container", "#FKSiteAddressID"):
+            loc = page.locator(sel).first
+            if loc.count():
+                loc.click(force=True, timeout=3000)
+                break
+        page.wait_for_timeout(800)
+        # Only type if the cursor is NOT in one of our other fields.
+        bad = page.evaluate("""() => { const a=document.activeElement;
+            return !a || ['TenderReturnDate','ContractDescription','Forename','Surname',
+              'MobileNumber','EmailAddress'].includes(a.id); }""")
+        if bad:
+            raise RuntimeError("site box did not take focus")
+        page.keyboard.type(name, delay=50)
+        page.wait_for_timeout(800)
         page.keyboard.press("Enter")
         page.wait_for_timeout(300)
         if not page.eval_on_selector("#FKSiteAddressID", "e=>e.value"):
-            page.select_option("#FKSiteAddressID", label=d["site_name"], timeout=3000)
+            raise RuntimeError("site not selected")
     try:
-        site()
+        pick_site()
     except Exception:
         notes.append("Site: not selected - please choose the site yourself.")
         _flag(page, "#FKSiteAddressID")
+
+    def tender():
+        page.fill("#TenderReturnDate", d["tender_text"])
+        page.keyboard.press("Escape")          # close any date-picker popup
+        page.evaluate("() => { const a=document.activeElement; if(a) a.blur(); }")
+        if page.input_value("#TenderReturnDate") != d["tender_text"]:
+            page.fill("#TenderReturnDate", d["tender_text"])
+            page.evaluate("() => document.activeElement && document.activeElement.blur()")
+    step("Tender date", tender, "#TenderReturnDate")
+    if d.get("tender_note"):
+        notes.append("Tender date: " + d["tender_note"] + f" (set to {d['tender_text']}).")
 
     for key, label in (("title", "Project title"), ("site_name", "Site name"),
                        ("contact", "Contact"), ("email", "Email"), ("phone", "Phone")):
