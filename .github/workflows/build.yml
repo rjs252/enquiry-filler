@@ -2,6 +2,8 @@ name: Build EnquiryFiller
 on:
   push:
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: windows-latest
@@ -16,3 +18,10 @@ jobs:
         with:
           name: EnquiryFiller
           path: dist/EnquiryFiller.exe
+      - name: Publish exe to the exe branch
+        shell: bash
+        run: |
+          mkdir ../pub && cp dist/EnquiryFiller.exe ../pub/ && cd ../pub
+          git init -q -b exe && git config user.name build && git config user.email build@example.com
+          git add . && git commit -q -m "Built exe"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" exe
