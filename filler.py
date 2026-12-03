@@ -1,0 +1,147 @@
+"""Opens the New Enquiry page in Chrome and fills it in. NEVER presses Save."""
+import os
+import queue
+import threading
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+URL = "https://www.bridgesltd.online/EnquiryManager/NewEnquiry"
+PROFILE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "EnquiryFiller" / "chrome-profile"
+FLAG_CSS = "outline:3px solid #e67e00 !important;background:#fff4e0 !important;"
+
+
+def _flag(page, selector):
+    """Highlight a field the reviewer must fill in themselves."""
+    try:
+        page.evaluate("""([s,css]) => { const e=document.querySelector(s);
+            if(e){ e.style.cssText += ';'+css; } }""", [selector, FLAG_CSS])
+    except Exception:
+        pass
+
+
+def _wait_option(page, select_sel, text=None, timeout=8000):
+    js = """([s,t]) => { const e=document.querySelector(s); if(!e) return false;
+        const o=[...e.options].filter(x=>x.value!=='');
+        return t ? o.some(x=>x.text.trim().toUpperCase()===t.toUpperCase()) : o.length>0; }"""
+    try:
+        page.wait_for_function(js, arg=[select_sel, text], timeout=timeout)
+        return True
+    except Exception:
+        return False
+
+
+def fill_enquiry(context, d):
+    """Fill one tab. Returns a list of notes (things the reviewer should check)."""
+    notes = []
+    page = context.new_page()
+    page.goto(URL, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_selector("#FKCustomerCompanyID", timeout=30000)
+
+    def step(name, fn, flag=None):
+        try:
+            fn()
+        except Exception as e:
+            notes.append(f"{name}: could not be filled ({type(e).__name__})")
+            if flag:
+                _flag(page, flag)
+
+    # Customer
+    step("Customer", lambda: page.select_option("#FKCustomerCompanyID", label=d["customer"]),
+         "#FKCustomerCompanyID")
+    page.wait_for_timeout(1000)
+
+    # Contact
+    def contact():
+        name = d.get("contact", "")
+        if not name:
+            raise ValueError("no contact on sheet")
+        _wait_option(page, "#FKCustomerContactID")
+        opts = page.eval_on_selector_all(
+            "#FKCustomerContactID option", "o=>o.map(x=>[x.value,x.text.trim()])")
+        match = next((v for v, t in opts if t.upper() == name.upper() and v), None)
+        if match:
+            page.select_option("#FKCustomerContactID", value=match)
+        else:
+            page.click("#addcontactlink")
+            page.wait_for_selector("#Forename", state="visible", timeout=8000)
+            page.fill("#Forename", d["forename"])
+            page.fill("#Surname", d["surname"])
+            page.fill("#MobileNumber", d.get("phone", ""))
+            page.fill("#EmailAddress", d.get("email", ""))
+            notes.append("Contact is new - 'Add contact' form filled in, please check and save it.")
+    step("Contact", contact, "#FKCustomerContactID")
+
+    step("Framework", lambda: page.select_option("#FKCompanyFrameworkID", label=d["framework"]),
+         "#FKCompanyFrameworkID")
+    step("Region", lambda: page.select_option("#FKAreaLookUpID", label=d["region"]), "#FKAreaLookUpID")
+
+    if d.get("title"):
+        step("Description", lambda: page.fill("#ContractDescription", d["title"]), "#ContractDescription")
+    else:
+        notes.append("Project title not found on sheet - Description left blank.")
+        _flag(page, "#ContractDescription")
+
+    step("Tender date", lambda: page.fill("#TenderReturnDate", d["tender_text"]), "#TenderReturnDate")
+    if d.get("tender_note"):
+        notes.append("Tender date: " + d["tender_note"] + f" (set to {d['tender_text']}).")
+
+    def site():
+        if not d.get("site_name"):
+            raise ValueError("no site name")
+        page.click("#FKSiteAddressID", force=True)
+        page.wait_for_timeout(1000)
+        page.keyboard.type(d["site_name"], delay=50)
+        page.wait_for_timeout(500)
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(300)
+        if not page.eval_on_selector("#FKSiteAddressID", "e=>e.value"):
+            page.select_option("#FKSiteAddressID", label=d["site_name"], timeout=3000)
+    try:
+        site()
+    except Exception:
+        notes.append("Site: not selected - please choose the site yourself.")
+        _flag(page, "#FKSiteAddressID")
+
+    for key, label in (("title", "Project title"), ("site_name", "Site name"),
+                       ("contact", "Contact"), ("email", "Email"), ("phone", "Phone")):
+        if not d.get(key):
+            notes.append(f"{label} not found on the front sheet.")
+    page.bring_to_front()
+    return notes
+
+
+class Filler:
+    """Owns the browser on one dedicated thread (Playwright needs that)."""
+
+    def __init__(self):
+        self.q = queue.Queue()
+        self.ctx = None
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def submit(self, data, on_done):
+        self.q.put((data, on_done))
+
+    def _open(self, pw):
+        PROFILE.mkdir(parents=True, exist_ok=True)
+        return pw.chromium.launch_persistent_context(
+            str(PROFILE), channel="chrome", headless=False, no_viewport=True,
+            args=["--start-maximized"])
+
+    def _run(self):
+        with sync_playwright() as pw:
+            while True:
+                data, on_done = self.q.get()
+                try:
+                    try:
+                        if self.ctx is None:
+                            self.ctx = self._open(pw)
+                        self.ctx.pages  # raises if the user closed Chrome
+                    except Exception:
+                        self.ctx = self._open(pw)
+                    notes = fill_enquiry(self.ctx, data)
+                    on_done(True, notes)
+                except Exception as e:
+                    self.ctx = None
+                    on_done(False, [f"{type(e).__name__}: {str(e)[:200]}"])

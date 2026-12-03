@@ -1,0 +1,18 @@
+name: Build EnquiryFiller
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pdfplumber playwright tkinterdnd2 pyinstaller
+      - run: pyinstaller --noconfirm --onefile --windowed --name EnquiryFiller --collect-all playwright --collect-all tkinterdnd2 --collect-all pdfplumber --collect-all pdfminer app.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EnquiryFiller
+          path: dist/EnquiryFiller.exe
