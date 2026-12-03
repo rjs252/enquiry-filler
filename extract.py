@@ -136,7 +136,7 @@ def tender_text(raw, today=None):
     if d is None or d < today:
         d = this_friday(today) + timedelta(days=28)
         return d.strftime("%Y/%m/%d") + " 17:00", "No usable tender date - defaulted"
-    return d.strftime("%d/%m/%Y") + " 17:00", ""
+    return d.strftime("%Y/%m/%d") + " 17:00", ""   # the page's own format
 
 
 def read_scope(path, today=None):

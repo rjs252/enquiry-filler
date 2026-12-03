@@ -87,12 +87,16 @@ def fill_enquiry(context, d):
         name = d.get("site_name", "")
         if not name:
             raise ValueError("no site name")
+        _wait_option(page, "#FKSiteAddressID", timeout=6000)
         js = """([sel, name]) => {
             const e = document.querySelector(sel); if (!e) return 'noselect';
-            const up = name.trim().toUpperCase();
+            const n = s => s.toUpperCase().replace(/[^A-Z0-9]+/g, '');
+            const up = n(name);
             const opts = [...e.options].filter(o => o.value !== '');
-            let o = opts.find(x => x.text.trim().toUpperCase() === up)
-                 || opts.find(x => x.text.trim().toUpperCase().includes(up));
+            let o = opts.find(x => n(x.text) === up)
+                 || opts.find(x => n(x.text).startsWith(up))
+                 || opts.find(x => n(x.text).includes(up))
+                 || opts.find(x => n(x.text).length > 3 && up.includes(n(x.text)));
             if (!o) return 'nooption';
             e.value = o.value;
             e.dispatchEvent(new Event('input', {bubbles: true}));
@@ -104,6 +108,10 @@ def fill_enquiry(context, d):
             return
         # Not in the list up front (search-as-you-type box): open the widget and type.
         page.evaluate("() => { const a=document.activeElement; if(a) a.blur(); }")
+        try:
+            page.focus("#FKSiteAddressID", timeout=2000)   # same as the old flow: focus, type name, Enter
+        except Exception:
+            pass
         for sel in ("#FKSiteAddressID + .select2-container", "#FKSiteAddressID ~ .select2-container",
                     "#FKSiteAddressID + .chosen-container", "#FKSiteAddressID"):
             loc = page.locator(sel).first
