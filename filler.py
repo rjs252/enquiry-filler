@@ -130,12 +130,26 @@ def fill_enquiry(context, d):
         _flag(page, "#FKSiteAddressID")
 
     def tender():
-        page.fill("#TenderReturnDate", d["tender_text"])
-        page.keyboard.press("Escape")          # close any date-picker popup
-        page.evaluate("() => { const a=document.activeElement; if(a) a.blur(); }")
-        if page.input_value("#TenderReturnDate") != d["tender_text"]:
-            page.fill("#TenderReturnDate", d["tender_text"])
-            page.evaluate("() => document.activeElement && document.activeElement.blur()")
+        want = d["tender_text"]
+        js = """([sel, v]) => { const e = document.querySelector(sel);
+            e.focus(); e.value = v;
+            e.dispatchEvent(new Event('input', {bubbles: true}));
+            e.dispatchEvent(new Event('change', {bubbles: true}));
+            if (window.jQuery) window.jQuery(e).trigger('change');
+            e.blur(); }"""
+        got = ""
+        for attempt in range(3):
+            if attempt == 0:
+                page.fill("#TenderReturnDate", want)
+                page.evaluate("() => document.activeElement && document.activeElement.blur()")
+            else:
+                page.evaluate(js, ["#TenderReturnDate", want])
+            page.wait_for_timeout(1500)          # let the page's own scripts finish
+            got = page.input_value("#TenderReturnDate")
+            if got.strip() == want:
+                return
+        notes.append(f"Tender date: the page changed it to '{got}' (wanted '{want}') - please correct it.")
+        _flag(page, "#TenderReturnDate")
     step("Tender date", tender, "#TenderReturnDate")
     if d.get("tender_note"):
         notes.append("Tender date: " + d["tender_note"] + f" (set to {d['tender_text']}).")
