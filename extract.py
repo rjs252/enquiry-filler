@@ -146,6 +146,34 @@ def address_lines(address, postcode):
     return [p for p in parts if p and norm(p) != pc][:7]
 
 
+# Region from the postcode area (offline - nothing is looked up online).
+# West of the M25 = Thames Valley; east of it = South East. Postcode areas near or inside the
+# M25 are approximations and the program tells the reviewer to check them.
+SOUTH_EAST = {"ME", "CT", "TN", "DA", "SS", "CM", "CO", "IP", "RM", "IG", "E", "EC", "SE", "BR",
+              "NR", "CB", "PE"}
+THAMES_VALLEY = {"RG", "SL", "HP", "OX", "SN", "GL", "GU", "SO", "BA", "SP", "BH", "PO", "DT", "EX",
+                 "TA", "TQ", "PL", "TR", "BS", "CF", "SA", "NP", "HR", "WR", "CV", "B", "WV", "NN", "MK",
+                 "LU", "AL", "WD", "UB", "HA", "TW", "KT"}
+BORDERLINE_SE = {"N", "EN", "SM", "CR", "RH", "BN", "SG"}
+BORDERLINE_TV = {"W", "NW", "SW", "WC", "LU", "AL", "MK", "NN"}
+
+
+def region_for(postcode):
+    m = re.match(r"\s*([A-Za-z]{1,2})\d", postcode or "")
+    if not m:
+        return "Thames Valley", "No postcode found - Region left as Thames Valley, please check it."
+    area = m.group(1).upper()
+    if area in SOUTH_EAST:
+        return "South East", ""
+    if area in THAMES_VALLEY and area not in BORDERLINE_TV:
+        return "Thames Valley", ""
+    if area in BORDERLINE_SE:
+        return "South East", f"Region set to South East from postcode area {area} (near the M25) - please check."
+    if area in BORDERLINE_TV:
+        return "Thames Valley", f"Region set to Thames Valley from postcode area {area} (near the M25) - please check."
+    return "Thames Valley", f"Postcode area {area} not in the region table - Region set to Thames Valley, please check."
+
+
 def read_scope(path, today=None):
     with pdfplumber.open(path) as pdf:
         page = pdf.pages[0]
@@ -175,9 +203,9 @@ def read_scope(path, today=None):
     td = parse_date(data.get("tender_date", ""))
     t0 = today or date.today()
     data["tender_date_obj"] = td if (td and td >= t0) else this_friday(t0) + timedelta(days=28)
-    data["framework"] = "TWUL - MCC - FA1469"
+    data["framework"] = "TWUL - M&E - GMES - FA1357"
     data["customer"] = "THAMES WATER"
-    data["region"] = "Thames Valley"
+    data["region"], data["region_note"] = region_for(data.get("postcode", ""))
     data["missing"] = [k for k in ("title", "site_name", "contact", "email", "phone")
                        if not data.get(k)]
     return data

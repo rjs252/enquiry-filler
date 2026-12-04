@@ -38,7 +38,7 @@ def _key(s):
 
 
 GENERIC = {"sps", "stw", "wwtw", "wtw", "stat", "station", "sewage", "pumping", "works", "treatment",
-           "mcc", "ps", "site", "water", "plant", "the", "and"}
+           "mcc", "ps", "site", "water", "plant", "the", "and", "awtw", "wbs", "booster", "advanced"}
 
 
 def _tok(s):
@@ -80,6 +80,21 @@ def _best_site(name, opts):
     return (best[1], True) if best[0] > 0 else (None, False)
 
 
+def _select_flex(page, sel, label, contains):
+    """Select by exact label, else by an entry containing a key phrase (ignoring case)."""
+    try:
+        page.select_option(sel, label=label, timeout=3000)
+        return
+    except Exception:
+        pass
+    val = page.evaluate("""([sel, c]) => { const e = document.querySelector(sel);
+        const o = [...e.options].find(x => x.text.toUpperCase().includes(c.toUpperCase()));
+        return o ? o.value : null; }""", [sel, contains])
+    if val is None:
+        raise ValueError(f"no '{label}' option")
+    page.select_option(sel, value=val)
+
+
 def _close_picker(page):
     """Close the date/time picker popup (it otherwise stays open over the form)."""
     try:
@@ -95,15 +110,59 @@ def _close_picker(page):
         pass
 
 
+ACRONYMS = [("AWTW", "ADVANCED WATER TREATMENT WORKS"), ("WTW", "WATER TREATMENT WORKS"),
+            ("WBS", "WATER BOOSTER STATION"), ("SPS", "SEWAGE PUMPING STATION"),
+            ("STW", "SEWAGE TREATMENT WORKS")]
+
+
+def _fmt(s):
+    """Capitals, and no full stop at the end of a word."""
+    s = re.sub(r"(?<=[A-Za-z0-9])\.+(?=\s|$|,|\))", "", s or "")
+    return s.upper().strip()
+
+
+def _fmt_site(s):
+    """For new sites/addresses: also spell out the usual acronyms (SPS, WTW, ...)."""
+    s = _fmt(s)
+    for short, full in ACRONYMS:
+        s = re.sub(rf"\b{short}\b", full, s)
+    return s
+
+
+def _expand_tokens(s):
+    s = (s or "").upper()
+    for short, full in ACRONYMS:
+        s = re.sub(rf"\b{short}\b", full, s)
+    return _tokens(s)
+
+
 def _strip_site(title, site):
     """Remove the site name from the project title (ignoring punctuation/spacing differences)."""
     if not site or not _key(site):
         return title, False
+    out = None
     pat = r"[\W_]*".join(re.escape(c) for c in _key(site))
     m = re.search(pat, title, re.I)
-    if not m:
+    if m:
+        out = title[:m.start()] + " " + title[m.end():]
+    else:
+        # The title may name the site differently (e.g. "Manor Road WTW" vs "Manor Road Water
+        # Treatment Works, Wantage"): test the first/last section split at " - ", " – " or ": ".
+        parts = re.split(r"(\s+[\u2013\u2014-]\s+|:\s+)", title)
+        want = _expand_tokens(site)
+        if len(parts) >= 3 and want:
+            for idx in (0, len(parts) - 1):
+                have = _expand_tokens(parts[idx])
+                if not have or not (have - GENERIC):
+                    continue
+                hit_a = sum(any(_tok_match(h, w) for w in want) for h in have) / len(have)
+                hit_b = sum(any(_tok_match(w, h) for h in have) for w in want) / len(want)
+                if hit_a >= 0.8 or hit_b >= 0.8:
+                    rest = parts[1:] if idx == 0 else parts[:-1]
+                    out = "".join(rest)
+                    break
+    if out is None:
         return title, False
-    out = (title[:m.start()] + " " + title[m.end():])
     out = re.sub(r"\s+", " ", out).strip(" \t-\u2013\u2014:|,;/")
     out = re.sub(r"^(?:at|for|on|in|to|the)\b\s*|\s*\b(?:at|for|on|in|to|the)$", "", out, flags=re.I).strip(" -\u2013\u2014:|,;/")
     if len(_key(out)) < 3:
@@ -183,10 +242,10 @@ def _add_site(page, d, notes):
             page.fill(f'[data-ef="{key}"]', value, force=True, timeout=4000)
 
     def fill_all():
-        put("sitename", d.get("site_name", "").upper())
+        put("sitename", _fmt_site(d.get("site_name", "")))
         for i, line in enumerate(d.get("address_lines", [])[:7], start=1):
-            put(f"AddressLine{i}", line.upper())
-        put("PostCode", d.get("postcode", "").upper())
+            put(f"AddressLine{i}", _fmt_site(line))
+        put("PostCode", _fmt(d.get("postcode", "")))
     fill_all()
     page.wait_for_timeout(500)
     if not page.input_value('[data-ef="sitename"]'):       # something cleared it - once more
@@ -230,22 +289,24 @@ def fill_enquiry(context, d):
         else:
             page.click("#addcontactlink")
             page.wait_for_selector("#Forename", state="visible", timeout=8000)
-            page.fill("#Forename", d["forename"].upper())
-            page.fill("#Surname", d["surname"].upper())
-            page.fill("#MobileNumber", d.get("phone", ""))
+            page.fill("#Forename", _fmt(d["forename"]))
+            page.fill("#Surname", _fmt(d["surname"]))
+            page.fill("#MobileNumber", re.sub(r"\D", "", d.get("phone", "")))
             page.fill("#EmailAddress", d.get("email", "").upper())
             notes.append("Contact is new - 'Add contact' form filled in, please check and save it.")
     step("Contact", contact, "#FKCustomerContactID")
 
-    step("Framework", lambda: page.select_option("#FKCompanyFrameworkID", label=d["framework"]),
+    step("Framework", lambda: _select_flex(page, "#FKCompanyFrameworkID", d["framework"], "FA1357"),
          "#FKCompanyFrameworkID")
-    step("Region", lambda: page.select_option("#FKAreaLookUpID", label=d["region"]), "#FKAreaLookUpID")
+    step("Region", lambda: _select_flex(page, "#FKAreaLookUpID", d["region"], d["region"]), "#FKAreaLookUpID")
+    if d.get("region_note"):
+        notes.append(d["region_note"])
 
     if d.get("title"):
         desc, removed = _strip_site(d["title"], d.get("site_name", ""))
         if removed:
             notes.append("Site name removed from the description.")
-        desc = desc.upper()
+        desc = _fmt(desc)
         step("Description", lambda: page.fill("#ContractDescription", desc), "#ContractDescription")
     else:
         notes.append("Project title not found on sheet - Description left blank.")
