@@ -146,32 +146,45 @@ def address_lines(address, postcode):
     return [p for p in parts if p and norm(p) != pc][:7]
 
 
-# Region from the postcode area (offline - nothing is looked up online).
-# West of the M25 = Thames Valley; east of it = South East. Postcode areas near or inside the
-# M25 are approximations and the program tells the reviewer to check them.
-SOUTH_EAST = {"ME", "CT", "TN", "DA", "SS", "CM", "CO", "IP", "RM", "IG", "E", "EC", "SE", "BR",
-              "NR", "CB", "PE"}
-THAMES_VALLEY = {"RG", "SL", "HP", "OX", "SN", "GL", "GU", "SO", "BA", "SP", "BH", "PO", "DT", "EX",
-                 "TA", "TQ", "PL", "TR", "BS", "CF", "SA", "NP", "HR", "WR", "CV", "B", "WV", "NN", "MK",
-                 "LU", "AL", "WD", "UB", "HA", "TW", "KT"}
-BORDERLINE_SE = {"N", "EN", "SM", "CR", "RH", "BN", "SG"}
-BORDERLINE_TV = {"W", "NW", "SW", "WC", "LU", "AL", "MK", "NN"}
+# Region from the postcode (offline - nothing is looked up online).
+# Rule: inside the M25 (London side) = South East; east of it (Kent, Essex...) = South East;
+# everything else outside it = Thames Valley. Whole postcode areas are sorted below; areas the M25
+# cuts through are sorted district by district (approximate - the doubtful ones are flagged).
+SE_AREAS = {"E", "EC", "N", "NW", "SE", "SW", "W", "WC", "BR", "CR", "SM", "HA", "IG", "RM", "DA",
+            "ME", "CT", "TN", "SS", "CM", "CO", "IP", "NR", "CB", "PE"}
+# area -> (districts inside/east => South East, districts outside => Thames Valley, flagged districts)
+SPLIT = {
+    "EN": ({1, 2, 3, 4, 5, 8, 9}, {6, 7, 10, 11}, {6, 7, 8, 9, 10, 11}),
+    "KT": (set(range(1, 22)), {22, 23, 24}, {16, 22}),
+    "TW": (set(range(1, 20)), {20}, {19, 20}),
+    "UB": ({1, 2, 3, 4, 5, 6, 7, 8, 10, 11}, {9}, {9}),
+    "WD": ({1, 2, 6, 7, 17, 18, 19, 23, 24, 25}, {3, 4, 5}, {7}),
+}
+FLAG_TV_AREAS = {"RH", "BN", "SG"}          # outside the M25 but close to it
 
 
 def region_for(postcode):
-    m = re.match(r"\s*([A-Za-z]{1,2})\d", postcode or "")
+    m = re.match(r"\s*([A-Za-z]{1,2})(\d{1,2})", postcode or "")
     if not m:
         return "Thames Valley", "No postcode found - Region left as Thames Valley, please check it."
-    area = m.group(1).upper()
-    if area in SOUTH_EAST:
+    area, num = m.group(1).upper(), int(m.group(2))
+    district = f"{area}{num}"
+    if area in SPLIT:
+        inside, outside, flagged = SPLIT[area]
+        if num in inside:
+            region = "South East"
+        elif num in outside:
+            region = "Thames Valley"
+        else:
+            return "Thames Valley", f"Postcode {district} not in the region table - Region set to Thames Valley, please check."
+        note = (f"Region set to {region} from postcode {district} (right next to the M25) - please check."
+                if num in flagged else "")
+        return region, note
+    if area in SE_AREAS:
         return "South East", ""
-    if area in THAMES_VALLEY and area not in BORDERLINE_TV:
-        return "Thames Valley", ""
-    if area in BORDERLINE_SE:
-        return "South East", f"Region set to South East from postcode area {area} (near the M25) - please check."
-    if area in BORDERLINE_TV:
-        return "Thames Valley", f"Region set to Thames Valley from postcode area {area} (near the M25) - please check."
-    return "Thames Valley", f"Postcode area {area} not in the region table - Region set to Thames Valley, please check."
+    if area in FLAG_TV_AREAS:
+        return "Thames Valley", f"Region set to Thames Valley from postcode {district} (close to the M25) - please check."
+    return "Thames Valley", ""
 
 
 def read_scope(path, today=None):
