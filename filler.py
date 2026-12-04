@@ -37,24 +37,62 @@ def _key(s):
     return re.sub(r"[^A-Z0-9]+", "", (s or "").upper())
 
 
+GENERIC = {"sps", "stw", "wwtw", "wtw", "stat", "station", "sewage", "pumping", "works", "treatment",
+           "mcc", "ps", "site", "water", "plant", "the", "and"}
+
+
+def _tok(s):
+    return {w for w in _tokens(s) if w not in GENERIC}
+
+
+def _name_part(text):
+    """The site name is the part of a dropdown entry before the first comma (the rest is its address)."""
+    return text.split(",")[0].strip()
+
+
+def _tok_match(a, b):
+    return a == b or difflib.SequenceMatcher(None, a, b).ratio() >= 0.85
+
+
 def _best_site(name, opts):
-    """Pick the dropdown option for a site name, forgiving typos. Returns (value, was_fuzzy)."""
+    """Pick the dropdown entry for a site name, forgiving typos but NOT guessing between different
+    sites. Compares only the name part of each entry. Returns (value, was_fuzzy)."""
     k = _key(name)
     if not k:
         return None, False
-    keyed = [(v, t, _key(t)) for v, t in opts]
-    for test in (lambda o: o == k, lambda o: o.startswith(k), lambda o: k in o,
-                 lambda o: len(o) > 3 and o in k):
+    keyed = [(v, t, _key(_name_part(t))) for v, t in opts]
+    for test in (lambda o: o == k, lambda o: o.startswith(k) and len(o) <= len(k) + 40,
+                 lambda o: len(k) > 5 and k in o):
         for v, t, o in keyed:
             if test(o):
                 return v, False
-    nt = _tokens(name)
-    def score(t, o):
-        ot = _tokens(t)
-        overlap = len(nt & ot) / len(nt) if nt else 0
-        return max(difflib.SequenceMatcher(None, k, o).ratio(), overlap * 0.95)
-    best = max(((score(t, o), v) for v, t, o in keyed), default=(0, None))
-    return (best[1], True) if best[0] >= 0.75 else (None, False)
+    want = _tok(name)
+    best = (0.0, None)
+    for v, t, o in keyed:
+        have = _tok(_name_part(t))
+        if want and have and all(any(_tok_match(w, h) for h in have) for w in want):
+            s = 1.0 - 0.01 * abs(len(have) - len(want))      # fewer extra words = better
+        else:
+            s = difflib.SequenceMatcher(None, k, o).ratio()
+            s = s if s >= 0.88 else 0.0
+        if s > best[0]:
+            best = (s, v)
+    return (best[1], True) if best[0] > 0 else (None, False)
+
+
+def _close_picker(page):
+    """Close the date/time picker popup (it otherwise stays open over the form)."""
+    try:
+        page.evaluate("""() => {
+            const e = document.querySelector('#TenderReturnDate');
+            try { if (window.jQuery && window.jQuery.fn.datetimepicker) window.jQuery(e).datetimepicker('hide'); } catch (x) {}
+            try { if (window.jQuery && window.jQuery.fn.datepicker) window.jQuery(e).datepicker('hide'); } catch (x) {}
+            if (e) e.blur();
+            document.querySelectorAll('.xdsoft_datetimepicker, .datepicker, .bootstrap-datetimepicker-widget, .flatpickr-calendar')
+                .forEach(x => { x.style.display = 'none'; x.classList.remove('open'); });
+        }""")
+    except Exception:
+        pass
 
 
 def _strip_site(title, site):
@@ -145,10 +183,10 @@ def _add_site(page, d, notes):
             page.fill(f'[data-ef="{key}"]', value, force=True, timeout=4000)
 
     def fill_all():
-        put("sitename", d.get("site_name", ""))
+        put("sitename", d.get("site_name", "").upper())
         for i, line in enumerate(d.get("address_lines", [])[:7], start=1):
-            put(f"AddressLine{i}", line)
-        put("PostCode", d.get("postcode", ""))
+            put(f"AddressLine{i}", line.upper())
+        put("PostCode", d.get("postcode", "").upper())
     fill_all()
     page.wait_for_timeout(500)
     if not page.input_value('[data-ef="sitename"]'):       # something cleared it - once more
@@ -192,8 +230,8 @@ def fill_enquiry(context, d):
         else:
             page.click("#addcontactlink")
             page.wait_for_selector("#Forename", state="visible", timeout=8000)
-            page.fill("#Forename", d["forename"])
-            page.fill("#Surname", d["surname"])
+            page.fill("#Forename", d["forename"].upper())
+            page.fill("#Surname", d["surname"].upper())
             page.fill("#MobileNumber", d.get("phone", ""))
             page.fill("#EmailAddress", d.get("email", ""))
             notes.append("Contact is new - 'Add contact' form filled in, please check and save it.")
@@ -207,6 +245,7 @@ def fill_enquiry(context, d):
         desc, removed = _strip_site(d["title"], d.get("site_name", ""))
         if removed:
             notes.append("Site name removed from the description.")
+        desc = desc.upper()
         step("Description", lambda: page.fill("#ContractDescription", desc), "#ContractDescription")
     else:
         notes.append("Project title not found on sheet - Description left blank.")
@@ -233,10 +272,7 @@ def fill_enquiry(context, d):
             else:
                 page.evaluate(js, ["#TenderReturnDate", want])
             page.keyboard.press("Enter")           # accept it in the date picker
-            try:                                   # click a plain heading to close the picker popup
-                page.get_by_text("Form Completion Status").first.click(timeout=1500)
-            except Exception:
-                page.mouse.click(5, 300)
+            _close_picker(page)
             page.wait_for_timeout(1200)
             got = page.input_value("#TenderReturnDate").strip()
             if got == want:
