@@ -233,7 +233,7 @@ def fill_enquiry(context, d):
             page.fill("#Forename", d["forename"].upper())
             page.fill("#Surname", d["surname"].upper())
             page.fill("#MobileNumber", d.get("phone", ""))
-            page.fill("#EmailAddress", d.get("email", ""))
+            page.fill("#EmailAddress", d.get("email", "").upper())
             notes.append("Contact is new - 'Add contact' form filled in, please check and save it.")
     step("Contact", contact, "#FKCustomerContactID")
 
