@@ -1,5 +1,7 @@
 """Enquiry Filler - drop Scope of Work PDFs in, get filled-in (unsaved) enquiry tabs in Chrome."""
 import ctypes
+import os
+import sys
 import tkinter as tk
 from tkinter import filedialog
 
@@ -120,6 +122,11 @@ class Card:
             self.set_status("Some fields not found", AMBER, AMBER_T)
 
 
+def resource(name):
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, name)
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -127,6 +134,14 @@ class App:
         self.wrap_labels = []
         self.preview_only = tk.BooleanVar(value=False)
         root.title("Enquiry Filler")
+        try:                                       # window / taskbar icon
+            root.iconbitmap(resource("icon.ico"))
+        except Exception:
+            try:
+                self.icon = tk.PhotoImage(file=resource("icon.png"))
+                root.iconphoto(True, self.icon)
+            except Exception:
+                pass
         root.geometry("560x760")
         root.minsize(480, 560)
         root.configure(bg=BG)
@@ -201,10 +216,9 @@ class App:
             return
         rounded(c, 2, 2, w - 2, h - 2, 18, fill=BLUE_T if hot else CARD,
                 outline=BLUE if hot else LINE, width=2)
-        c.create_text(w / 2, h / 2 - 14, text="⬇", fill=BLUE, font=(FONT, 22))
-        c.create_text(w / 2, h / 2 + 18, text="Drop Scope of Work PDFs here", fill=INK,
-                      font=(FONT, 12, "bold"))
-        c.create_text(w / 2, h / 2 + 38, text="or click to browse", fill=MUTED, font=(FONT, 9))
+        c.create_text(w / 2, h / 2 - 8, text="Drop Scope of Work PDFs here", fill=INK,
+                      font=(FONT, 13, "bold"))
+        c.create_text(w / 2, h / 2 + 18, text="or click to browse", fill=MUTED, font=(FONT, 9))
 
     def clear(self):
         for w in self.list_inner.winfo_children():
