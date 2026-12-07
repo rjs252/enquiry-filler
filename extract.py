@@ -14,6 +14,8 @@ LABELS = {
     "contact":  ["project contact", "contact"],
     "email":    ["email address", "email", "e-mail"],
     "phone":    ["phone number", "phone", "telephone", "tel"],
+    "fw_a":     ["tender against framework", "framework", "framework number", "framework reference"],
+    "fw_b":     ["fa number", "fa no", "fa ref", "fa reference"],
 }
 # Labels that exist on the sheet but are not ours; they stop multi-line values.
 OTHER_LABELS = ["risk number", "what3words of site entrance", "what3words of project",
@@ -187,14 +189,29 @@ def region_for(postcode):
     return "Thames Valley", ""
 
 
+FA_RE = re.compile(r"\bFA\s*[-.:]?\s*(\d{3,5})\b", re.I)
+
+
+def find_framework_no(data, page_text):
+    """Framework number like FA1469: from the framework rows first, else anywhere on page 1."""
+    for key in ("fw_a", "fw_b"):
+        m = FA_RE.search(data.get(key, "") or "")
+        if m:
+            return "FA" + m.group(1)
+    m = FA_RE.search(page_text or "")
+    return "FA" + m.group(1) if m else ""
+
+
 def read_scope(path, today=None):
     with pdfplumber.open(path) as pdf:
         page = pdf.pages[0]
         data = _from_tables(page)
         text_data = _from_text(page)
+        page_text = page.extract_text() or ""
         for k, v in text_data.items():      # fill gaps the table reader missed
             data.setdefault(k, v)
     data = {k: clean(v) for k, v in data.items()}
+    data["framework_no"] = find_framework_no(data, page_text)
     for k in ("email",):
         m = re.search(r"[\w.+\-']+@[\w\-]+(?:\.[\w\-]+)+", data.get(k, ""))
         data[k] = m.group(0) if m else data.get(k, "")
@@ -216,7 +233,7 @@ def read_scope(path, today=None):
     td = parse_date(data.get("tender_date", ""))
     t0 = today or date.today()
     data["tender_date_obj"] = td if (td and td >= t0) else this_friday(t0) + timedelta(days=28)
-    data["framework"] = "TWUL - M&E - GMES - FA1357"
+    data["framework"] = "TWUL - M&E - GMES - FA1357"      # default when the sheet gives none/unknown
     data["customer"] = "THAMES WATER"
     data["region"], data["region_note"] = region_for(data.get("postcode", ""))
     data["missing"] = [k for k in ("title", "site_name", "contact", "email", "phone")

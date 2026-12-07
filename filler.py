@@ -296,8 +296,24 @@ def fill_enquiry(context, d):
             notes.append("Contact is new - 'Add contact' form filled in, please check and save it.")
     step("Contact", contact, "#FKCustomerContactID")
 
-    step("Framework", lambda: _select_flex(page, "#FKCompanyFrameworkID", d["framework"], "FA1357"),
-         "#FKCompanyFrameworkID")
+    def framework():
+        want = d.get("framework_no", "")
+        opts = page.eval_on_selector_all(
+            "#FKCompanyFrameworkID option", "o=>o.map(x=>[x.value,x.text.trim()])")
+        thames = [(v, t) for v, t in opts if v and re.match(r"\s*(thames\s+water|twul)\b", t, re.I)]
+        pick = None
+        if want:
+            pick = next(((v, t) for v, t in thames if _key(want) in _key(t)), None)
+            if pick is None:
+                notes.append(f"Framework: {want} on the sheet is not one we recognise - "
+                             "used the default, please check.")
+        else:
+            notes.append("Framework: no framework number on the sheet - used the default.")
+        if pick:
+            page.select_option("#FKCompanyFrameworkID", value=pick[0])
+        else:
+            _select_flex(page, "#FKCompanyFrameworkID", d["framework"], "FA1357")
+    step("Framework", framework, "#FKCompanyFrameworkID")
     step("Region", lambda: _select_flex(page, "#FKAreaLookUpID", d["region"], d["region"]), "#FKAreaLookUpID")
     if d.get("region_note"):
         notes.append(d["region_note"])

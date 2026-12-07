@@ -24,7 +24,8 @@ SEV = {"fix": (RED, RED_T, "NEEDS FIXING"), "check": (AMBER, AMBER_T, "CHECK"), 
 
 def classify(note):
     n = note.lower()
-    if "removed from the description" in n or "nearest entries" in n:
+    if ("removed from the description" in n or "nearest entries" in n
+            or "no framework number" in n):
         return "info"
     if any(k in n for k in ("not selected", "could not be filled", "not found on", "changed it to",
                             "left blank", "not found - ")):
